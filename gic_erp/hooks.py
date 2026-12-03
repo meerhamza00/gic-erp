@@ -281,12 +281,15 @@ after_migrate = ["gic_erp.setup.module_visibility.after_migrate"]
 # Foundry burning loss on Stock Entry (Milestone 3).
 doc_events = {
 	"Stock Entry": {
+		"before_validate": "gic_erp.manufacturing.foundry.apply_melt_to_stock",
 		"validate": "gic_erp.manufacturing.foundry.validate_burning_loss",
 	},
 	# Kacha / Pakka billing and WhatsApp bill messages (Milestone 4).
 	"Sales Invoice": {
+		"before_insert": "gic_erp.billing.kacha_pakka.before_insert",
 		"before_validate": "gic_erp.billing.kacha_pakka.before_validate",
 		"validate": "gic_erp.billing.kacha_pakka.validate",
+		"before_submit": "gic_erp.billing.kacha_pakka.before_submit",
 		# FBR Digital Invoicing (Milestone 5), then the WhatsApp bill message.
 		"on_submit": [
 			"gic_erp.services.fbr_sync.on_sales_invoice_submit",

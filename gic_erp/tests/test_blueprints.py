@@ -45,6 +45,7 @@ class TestIndustryBlueprints(FrappeTestCase):
 			"SS Sheet",
 			"Non-Stick Karahi 28cm",
 			"Pressure Cooker 5L",
+			"Aluminium Scrap",
 		):
 			self.assertTrue(frappe.db.exists("Item", item), item)
 		bom = frappe.db.get_value(
@@ -52,6 +53,54 @@ class TestIndustryBlueprints(FrappeTestCase):
 		)
 		self.assertTrue(bom)
 		self.assertEqual(frappe.get_doc("BOM", bom).items[0].item_code, "Aluminium Ingot")
+
+	def test_gst_18_is_default_and_stock_17_pct_retired(self):
+		stock = frappe.get_doc(
+			{
+				"doctype": "Sales Taxes and Charges Template",
+				"title": blueprints.STOCK_17_PCT_TEMPLATE,
+				"company": company(),
+				"taxes": [
+					{
+						"charge_type": "On Net Total",
+						"account_head": frappe.db.get_value(
+							"Account", {"company": company(), "account_type": "Tax", "is_group": 0}
+						),
+						"description": "GST",
+						"rate": 17,
+					}
+				],
+			}
+		)
+		existing = frappe.db.get_value(
+			"Sales Taxes and Charges Template", {"title": stock.title, "company": company()}
+		)
+		if not existing:
+			stock.insert(ignore_permissions=True)
+			existing = stock.name
+		frappe.db.set_value("Sales Taxes and Charges Template", existing, "disabled", 0)
+		frappe.db.set_value("Sales Taxes and Charges Template", {"company": company()}, "is_default", 0)
+		apply_industry_blueprint(company(), blueprints.FOUNDRY)
+		gst = frappe.db.get_value(
+			"Sales Taxes and Charges Template",
+			{"title": blueprints.TAX_TEMPLATES[0][0], "company": company()},
+			["name", "is_default"],
+			as_dict=True,
+		)
+		self.assertEqual(gst.is_default, 1)
+		self.assertEqual(frappe.db.get_value("Sales Taxes and Charges Template", existing, "disabled"), 1)
+
+	def test_gst_18_takes_over_when_the_17_pct_template_was_default(self):
+		self.test_gst_18_is_default_and_stock_17_pct_retired()
+		stock, gst = (
+			frappe.db.get_value("Sales Taxes and Charges Template", {"title": t, "company": company()})
+			for t in (blueprints.STOCK_17_PCT_TEMPLATE, blueprints.TAX_TEMPLATES[0][0])
+		)
+		frappe.db.set_value("Sales Taxes and Charges Template", {"company": company()}, "is_default", 0)
+		frappe.db.set_value("Sales Taxes and Charges Template", stock, {"disabled": 0, "is_default": 1})
+		apply_industry_blueprint(company(), blueprints.FOUNDRY)
+		self.assertEqual(frappe.db.get_value("Sales Taxes and Charges Template", stock, "disabled"), 1)
+		self.assertEqual(frappe.db.get_value("Sales Taxes and Charges Template", gst, "is_default"), 1)
 
 	def test_mandi(self):
 		self.apply_twice(blueprints.MANDI)

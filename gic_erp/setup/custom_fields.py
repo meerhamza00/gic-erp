@@ -14,6 +14,7 @@ def _f(**df) -> dict:
 
 PAKKA = "Pakka (Tax Invoice)"
 KACHA = "Kacha (Estimate Slip)"
+NOT_KACHA = f"eval:doc.gic_bill_mode!='{KACHA}'"
 
 FBR_NOT_APPLICABLE = "Not Applicable"
 FBR_PENDING = "Pending"
@@ -36,6 +37,16 @@ CUSTOM_FIELDS: dict[str, list[dict]] = {
 			print_hide=1,
 			no_copy=0,
 			description="Kacha: estimate / delivery memo without sales tax. It still posts to the books.",
+		),
+		_f(
+			fieldname="gic_zero_rated",
+			label="Zero-rated / Exempt Sale",
+			fieldtype="Check",
+			insert_after="gic_bill_mode",
+			depends_on=NOT_KACHA,
+			print_hide=1,
+			no_copy=1,
+			description="Tick only when no sales tax is due on this sale. Otherwise a Pakka bill must carry sales tax.",
 		),
 		# FBR Digital Invoicing (Milestone 5). Filled by gic_erp.services.fbr_sync after submit.
 		_f(
@@ -130,11 +141,22 @@ CUSTOM_FIELDS: dict[str, list[dict]] = {
 			fieldtype="Float",
 			insert_after="gic_finished_weight",
 			depends_on=MELT,
+			description="Goes back into stock as the Scrap Item, valued at its valuation rate.",
+		),
+		_f(
+			fieldname="gic_scrap_item",
+			label="Scrap Item",
+			fieldtype="Link",
+			options="Item",
+			insert_after="gic_scrap_recovered",
+			depends_on=MELT,
+			mandatory_depends_on="eval:doc.gic_is_foundry_melt==1 && doc.gic_scrap_recovered>0",
+			description="e.g. Aluminium Scrap. Stocked in Kg.",
 		),
 		_f(
 			fieldname="gic_foundry_col",
 			fieldtype="Column Break",
-			insert_after="gic_scrap_recovered",
+			insert_after="gic_scrap_item",
 		),
 		_f(
 			fieldname="gic_burning_loss_qty",

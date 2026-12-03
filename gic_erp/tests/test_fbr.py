@@ -9,7 +9,7 @@ from frappe.tests.utils import FrappeTestCase
 from gic_erp.services import fbr_sync
 from gic_erp.setup.custom_fields import FBR_FAILED, FBR_NOT_APPLICABLE, FBR_PENDING, FBR_SYNCED, KACHA
 from gic_erp.tests.test_kacha_pakka import ITEM, make_invoice, tax_template
-from gic_erp.tests.utils import PREFIX, make_customer, make_item
+from gic_erp.tests.utils import PREFIX, abbr, make_customer, make_item
 
 test_ignore = ["Company", "Customer", "Item", "Sales Taxes and Charges Template", "Account"]
 
@@ -77,6 +77,8 @@ class TestFBRSync(FrappeTestCase):
 		configure(enabled=0, profile=0)
 
 	def submitted(self, mode=None, **kw):
+		# A Pakka bill reported to FBR must carry sales tax (kacha_pakka.before_submit).
+		kw.setdefault("taxes_and_charges", tax_template())
 		with patch("gic_erp.services.fbr_sync.frappe.enqueue") as enqueue:
 			doc = make_invoice(mode or fbr_sync.PAKKA, submit=True, customer=BUYER, **kw)
 		return doc, enqueue
@@ -95,6 +97,29 @@ class TestFBRSync(FrappeTestCase):
 		self.assertEqual(item["valueSalesExcludingST"], 1000)
 		self.assertEqual(item["salesTaxApplicable"], 180)
 		self.assertEqual(item["totalValues"], 1180)
+
+	def test_pakka_without_sales_tax_cannot_be_submitted(self):
+		self.assertRaises(frappe.ValidationError, self.submitted, taxes_and_charges=None)
+
+	def test_pakka_with_only_withholding_tax_cannot_be_submitted(self):
+		tax_template()  # creates the test tax account
+		withholding = {
+			"charge_type": "On Net Total",
+			"account_head": f"{PREFIX} GST - {abbr()}",
+			"description": "Withholding 236H (0.5%)",
+			"rate": 0.5,
+		}
+		self.assertRaises(frappe.ValidationError, self.submitted, taxes_and_charges=None, taxes=[withholding])
+
+	def test_zero_rated_pakka_can_be_submitted(self):
+		doc, _ = self.submitted(taxes_and_charges=None, gic_zero_rated=1)
+		self.assertEqual(doc.docstatus, 1)
+		self.assertEqual(doc.total_taxes_and_charges, 0)
+
+	def test_zero_tax_allowed_when_fbr_is_off(self):
+		configure(enabled=0)
+		doc, _ = self.submitted(taxes_and_charges=None)
+		self.assertEqual(doc.docstatus, 1)
 
 	def test_withholding_rows_are_not_sales_tax(self):
 		doc = frappe._dict(

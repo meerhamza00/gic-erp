@@ -8,6 +8,11 @@ burning_loss_pct = burning_loss_kg / gross_metal_issued * 100
 Finished goods are usually counted in pieces (karahis, cookers), so their weight is
 derived per row: stock_uom Kg -> stock qty; otherwise Item.weight_per_unit (Kg or Gram).
 If any finished row has no known weight, the user enters Finished Goods Weight manually.
+
+On a Manufacture entry the melt also moves stock (apply_melt_to_stock, before ERPNext
+values the entry): the metal row issues the full gross weight, not the BOM quantity,
+and the recovered scrap comes back into stock as the Scrap Item. ERPNext then charges
+the burnt metal to the finished goods: their cost = metal issued - scrap value.
 """
 
 import frappe
@@ -17,6 +22,112 @@ from frappe.utils import flt
 BURNING_LOSS_ALERT_PCT = 5.0
 KG_FACTOR = {"Kg": 1.0, "Kilogram": 1.0, "Gram": 0.001, "Gm": 0.001}
 PRECISION = 3
+
+
+def apply_melt_to_stock(doc, method=None):
+	"""Stock Entry before_validate hook: make a Manufacture melt's rows match its weights."""
+	if not doc.get("gic_is_foundry_melt") or doc.get("purpose") != "Manufacture":
+		return
+	gross = flt(doc.gic_gross_metal_weight, PRECISION)
+	scrap = flt(doc.gic_scrap_recovered, PRECISION)
+	if gross <= 0:
+		return  # validate_burning_loss asks for it
+
+	metal = [r for r in doc.get("items") or [] if _is_metal_issue(r)]
+	if not metal:
+		frappe.throw(
+			_("Add the metal you melted (an item stocked in Kg) as a raw material row."),
+			title=_("Burning Loss"),
+		)
+	if len(metal) == 1:
+		row = metal[0]
+		factor = KG_FACTOR[_stock_uom(row)] * flt(row.get("conversion_factor") or 1)
+		row.qty = flt(gross / factor, PRECISION)
+		row.transfer_qty = flt(row.qty * flt(row.get("conversion_factor") or 1), PRECISION)
+	else:
+		issued = flt(sum(_row_kg(r) for r in metal), PRECISION)
+		if abs(issued - gross) > 0.001:
+			frappe.throw(
+				_(
+					"The metal rows issue {0} Kg but Gross Metal Issued is {1} Kg. "
+					"Make the rows add up to the gross weight."
+				).format(issued, gross),
+				title=_("Burning Loss"),
+			)
+
+	_set_scrap_row(doc, scrap, metal[0].get("s_warehouse") or doc.get("from_warehouse"))
+
+
+def _is_metal_issue(row) -> bool:
+	return bool(row.get("s_warehouse") and not row.get("t_warehouse")) and _stock_uom(row) in KG_FACTOR
+
+
+def _stock_uom(row) -> str | None:
+	return row.get("stock_uom") or frappe.db.get_value("Item", row.item_code, "stock_uom")
+
+
+def _row_kg(row) -> float:
+	qty = flt(row.get("qty")) * flt(row.get("conversion_factor") or 1)
+	return qty * KG_FACTOR[_stock_uom(row)]
+
+
+def _set_scrap_row(doc, scrap: float, warehouse: str | None):
+	item = doc.get("gic_scrap_item")
+	# The saved Scrap Item too: if it was changed or cleared, its old row must go.
+	saved = None if doc.is_new() else frappe.db.get_value(doc.doctype, doc.name, "gic_scrap_item")
+	ours = {i for i in (item, saved) if i}
+	rows = [
+		r
+		for r in doc.get("items") or []
+		if r.item_code in ours and r.get("t_warehouse") and not r.get("s_warehouse")
+	]
+	for stale in [r for r in rows if r.item_code != item]:
+		doc.remove(stale)
+		rows.remove(stale)
+	if scrap <= 0:
+		for r in rows:
+			doc.remove(r)
+		return
+	if not item:
+		frappe.throw(
+			_(
+				"Choose the Scrap Item (e.g. Aluminium Scrap) so the {0} Kg recovered goes back into stock."
+			).format(scrap),
+			title=_("Burning Loss"),
+		)
+	uom = frappe.db.get_value("Item", item, "stock_uom")
+	if uom not in KG_FACTOR:
+		frappe.throw(_("Scrap Item {0} must be stocked in Kg.").format(item), title=_("Burning Loss"))
+	qty = flt(scrap / KG_FACTOR[uom], PRECISION)
+	row = rows[0] if rows else doc.append("items", {"item_code": item})
+	for extra in rows[1:]:
+		doc.remove(extra)
+	row.update(
+		{
+			"qty": qty,
+			"transfer_qty": qty,
+			"conversion_factor": 1,
+			"uom": uom,
+			"stock_uom": uom,
+			"s_warehouse": None,
+			"t_warehouse": row.get("t_warehouse") or warehouse,
+			"is_scrap_item": 1,
+			"is_finished_item": 0,
+		}
+	)
+	_move_before_finished(doc, row)
+
+
+def _move_before_finished(doc, row):
+	"""ERPNext values rows in table order and deducts scrap already valued from the finished
+	goods' cost, so the scrap row must come before the first finished row."""
+	items = doc.items
+	finished = next((i for i, r in enumerate(items) if r.get("is_finished_item")), None)
+	current = items.index(row)
+	if finished is not None and current > finished:
+		items.insert(finished, items.pop(current))
+		for idx, r in enumerate(items, start=1):
+			r.idx = idx
 
 
 def validate_burning_loss(doc, method=None):
