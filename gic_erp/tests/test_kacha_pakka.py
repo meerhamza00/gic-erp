@@ -1,11 +1,20 @@
 # Copyright (c) 2026, Gujranwala Incubation Center and contributors
 # For license information, please see license.txt
 
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import flt
 
-from gic_erp.billing.kacha_pakka import KACHA_PRINT_FORMAT, NOT_KACHA, PAKKA_ONLY_FIELDS
+from gic_erp.billing.kacha_pakka import (
+	KACHA_PREFIX,
+	KACHA_PRINT_FORMAT,
+	KACHA_RETURN_SERIES,
+	KACHA_SERIES,
+	NOT_KACHA,
+	PAKKA_ONLY_FIELDS,
+)
 from gic_erp.setup.custom_fields import KACHA, PAKKA
 from gic_erp.tests.utils import PREFIX, abbr, company, make_customer, make_item
 
@@ -132,3 +141,45 @@ class TestKachaPakka(FrappeTestCase):
 		self.assertIn(doc.name, html)
 		for word in ("NTN", "GST", "Sales Tax Invoice", "STRN"):
 			self.assertNotIn(word, html)
+
+	def test_kacha_and_pakka_are_numbered_separately(self):
+		kacha = make_invoice(KACHA)
+		pakka = make_invoice(PAKKA)
+		self.assertTrue(kacha.name.startswith(KACHA_PREFIX), kacha.name)
+		self.assertFalse(pakka.name.startswith(KACHA_PREFIX), pakka.name)
+
+	def test_pakka_never_takes_the_kacha_series(self):
+		doc = make_invoice(PAKKA, naming_series=KACHA_SERIES)
+		self.assertFalse(doc.name.startswith(KACHA_PREFIX), doc.name)
+
+	def test_kacha_return_series(self):
+		from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+
+		original = make_invoice(KACHA, submit=True)
+		credit = make_sales_return(original.name)
+		credit.insert()
+		self.assertTrue(credit.name.startswith("KCH-RET-"), credit.name)
+		self.assertEqual(credit.naming_series, KACHA_RETURN_SERIES)
+
+	def test_old_kacha_bill_can_be_amended(self):
+		# A Kacha bill numbered before KCH- existed (in the Pakka series).
+		with patch("gic_erp.billing.kacha_pakka.before_insert"):
+			old = make_invoice(KACHA, submit=True)
+		self.assertFalse(old.name.startswith(KACHA_PREFIX), old.name)
+		old = frappe.get_doc("Sales Invoice", old.name)
+		self.assertEqual(old.docstatus, 1)
+		old.cancel()
+		amended = frappe.copy_doc(old)
+		amended.update({"amended_from": old.name, "docstatus": 0})
+		amended.insert()  # named after the original, so not KCH-
+		self.assertTrue(amended.name.startswith(old.name), amended.name)
+
+	def test_bill_type_locked_after_save(self):
+		doc = make_invoice(PAKKA)
+		doc.gic_bill_mode = KACHA
+		self.assertRaises(frappe.ValidationError, doc.save)
+
+	def test_series_options_include_kacha(self):
+		options = frappe.get_meta("Sales Invoice").get_field("naming_series").options.split("\n")
+		self.assertIn(KACHA_SERIES, options)
+		self.assertIn("ACC-SINV-.YYYY.-", options)  # the site's own series are kept

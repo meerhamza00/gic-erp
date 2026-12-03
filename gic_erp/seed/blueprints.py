@@ -36,6 +36,9 @@ TAX_TEMPLATES = (
 	("Withholding 236H (0.5%)", "Withholding Tax 236H", 0.5),
 )
 
+# ERPNext's setup wizard creates this for Pakistan at the old 17% GST rate.
+STOCK_17_PCT_TEMPLATE = "Pakistan Tax"
+
 MANDI_CUSTOMER_GROUP = "Mandi Credit Customers"
 MANDI_CREDIT_LIMIT = 500_000
 IMPORT_CURRENCIES = ("USD", "AED", "CNY")
@@ -113,6 +116,40 @@ class Seeder:
 				}
 			).insert(ignore_permissions=True)
 			self.note(_("Tax Template: {0}").format(doc.name), True)
+		self.default_gst_template()
+
+	def default_gst_template(self):
+		"""Make 18% GST the default sales tax, and retire ERPNext's stock 17% template.
+
+		Only acts on records nobody has customised: the default moves only when no other
+		enabled default exists, and the 17% template is disabled only while it still has
+		its single stock 17% row.
+		"""
+		# Retire the 17% template first: if it was the default, 18% GST takes over.
+		old = frappe.db.get_value(
+			"Sales Taxes and Charges Template",
+			{"title": STOCK_17_PCT_TEMPLATE, "company": self.company, "disabled": 0},
+		)
+		if old:
+			rates = frappe.get_all("Sales Taxes and Charges", filters={"parent": old}, pluck="rate")
+			if rates == [17]:
+				frappe.db.set_value("Sales Taxes and Charges Template", old, {"disabled": 1, "is_default": 0})
+				self.note(_("Disabled out-of-date 17% template: {0}").format(old), True)
+
+		gst = frappe.db.get_value(
+			"Sales Taxes and Charges Template", {"title": TAX_TEMPLATES[0][0], "company": self.company}
+		)
+		other_default = frappe.db.exists(
+			"Sales Taxes and Charges Template",
+			{"company": self.company, "is_default": 1, "disabled": 0, "name": ("!=", gst)},
+		)
+		if (
+			gst
+			and not other_default
+			and not frappe.db.get_value("Sales Taxes and Charges Template", gst, "is_default")
+		):
+			frappe.db.set_value("Sales Taxes and Charges Template", gst, "is_default", 1)
+			self.note(_("Default sales tax: {0}").format(gst), True)
 
 	# ------------------------------------------------------------ items
 
@@ -164,6 +201,7 @@ def foundry(s: Seeder):
 	s.item("Aluminium Ingot", RAW, "Kg", 650)
 	s.item("Brass Scrap", RAW, "Kg", 1500)
 	s.item("SS Sheet", RAW, "Kg", 550)
+	s.item("Aluminium Scrap", RAW, "Kg", 450)  # melt scrap and old utensils, re-melted
 	s.item("Non-Stick Karahi 28cm", PRODUCTS, "Nos", 2500, weight_per_unit=1.2, weight_uom="Kg")
 	s.item("Pressure Cooker 5L", PRODUCTS, "Nos", 6000, weight_per_unit=2.5, weight_uom="Kg")
 	# Sample: one karahi takes 1.2 Kg of aluminium (melt loss is tracked on the Stock Entry).
